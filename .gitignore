@@ -63,3 +63,4 @@ logs/**/*.log.*
 # Celery
 celerybeat-schedule
 celerybeat.pid
+.claude
