@@ -139,6 +139,16 @@
   transition: background-color 0.2s;
 }
 
+.hero-item-link {
+  text-decoration: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.hero-item-link:hover {
+  background-color: var(--bg-primary);
+}
+
 .hero-item:hover,
 .player-item:hover {
   background-color: var(--bg-primary);

@@ -10,8 +10,7 @@ celery_app = Celery(
     broker=settings.CELERY_BROKER_URL,
     backend=settings.CELERY_RESULT_BACKEND,
     include=[
-        "app.tasks.collect_match_ids_task",
-        "app.tasks.fetch_match_details_task",
+        "app.tasks.sync_matches_task",
         "app.tasks.periodic_sync_task",
     ]
 )
@@ -44,8 +43,9 @@ celery_app.conf.update(
 
 # Configure periodic tasks
 celery_app.conf.beat_schedule = {
-    "periodic-sync": {
-        "task": "app.tasks.periodic_sync_task.periodic_sync",
-        "schedule": crontab(minute=f"*/{settings.SYNC_INTERVAL_MINUTES}"),
+    # Incremental sync - daily at 3 AM
+    "daily-incremental-sync": {
+        "task": "app.tasks.periodic_sync_task.daily_incremental_sync",
+        "schedule": crontab(hour=3, minute=0),
     },
 }

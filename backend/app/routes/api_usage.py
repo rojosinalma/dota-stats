@@ -43,7 +43,8 @@ async def get_api_usage_summary(
 
     # Calculate daily limit remaining for OpenDota without key
     daily_limit_remaining = None
-    if not settings.OPENDOTA_API_KEY and opendota_stats:
+    has_opendota_key = bool(settings.OPENDOTA_API_KEY and settings.OPENDOTA_API_KEY.strip())
+    if not has_opendota_key and opendota_stats:
         # Get calls made today
         today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
         calls_today = db.query(func.count(APICall.id)).filter(
@@ -71,7 +72,7 @@ async def get_api_usage_summary(
         valve_stats=valve_stats,
         total_cost=total_cost,
         total_calls=total_calls,
-        has_api_key=bool(settings.OPENDOTA_API_KEY),
+        has_api_key=has_opendota_key,
         daily_limit_remaining=daily_limit_remaining,
         estimated_monthly_cost=estimated_monthly_cost
     )

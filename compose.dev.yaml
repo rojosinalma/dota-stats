@@ -114,7 +114,7 @@ services:
       - backend
     volumes:
       - ./frontend:/app
-      - /app/node_modules
+      - frontend_node_modules_dev:/app/node_modules
     command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
     environment:
       - NODE_ENV=development
@@ -122,3 +122,4 @@ services:
 
 volumes:
   postgres_data_dev:
+  frontend_node_modules_dev:

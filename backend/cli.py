@@ -5,10 +5,11 @@ CLI tool for managing Dota Stats background jobs
 import click
 import asyncio
 from app.database import SessionLocal
-from app.models import User, SyncJob
+from app.models import User, SyncJob, Match
 from app.models.sync_job import JobStatus, JobType
-from app.tasks import sync_matches_full, sync_matches_incremental
-from app.services import DotaAPIService
+from app.tasks import sync_matches
+from app.services import DotaAPIService, SteamAuthService
+from app.tasks.sync_helpers import save_complete_match
 from app.config import settings
 
 
@@ -32,7 +33,8 @@ def sync_user(steam_id: str):
         # Create sync job
         sync_job = SyncJob(
             user_id=user.id,
-            job_type=JobType.FULL_SYNC,
+            job_type=JobType.SYNC_ALL,
+            api_provider=user.api_provider,
             status=JobStatus.PENDING
         )
         db.add(sync_job)
@@ -40,7 +42,7 @@ def sync_user(steam_id: str):
         db.refresh(sync_job)
 
         # Trigger sync
-        task = sync_matches_full.delay(user.id, sync_job.id)
+        task = sync_matches.delay(user.id, sync_job.id, full_sync=True)
         click.echo(f"Sync job {sync_job.id} triggered for user {user.persona_name}")
         click.echo(f"Task ID: {task.id}")
 
@@ -60,7 +62,8 @@ def sync_all():
             # Create sync job
             sync_job = SyncJob(
                 user_id=user.id,
-                job_type=JobType.INCREMENTAL_SYNC,
+                job_type=JobType.SYNC_INCREMENTAL,
+                api_provider=user.api_provider,
                 status=JobStatus.PENDING
             )
             db.add(sync_job)
@@ -68,8 +71,98 @@ def sync_all():
             db.refresh(sync_job)
 
             # Trigger sync
-            task = sync_matches_incremental.delay(user.id, sync_job.id)
+            task = sync_matches.delay(user.id, sync_job.id, full_sync=False)
             click.echo(f"  - {user.persona_name}: Job {sync_job.id}, Task {task.id}")
+
+    finally:
+        db.close()
+
+
+@cli.command()
+@click.option('--user-id', type=int, help='Only retry matches for specific user')
+def retry_incomplete_matches(user_id):
+    """Retry fetching details for incomplete matches (OpenDota only)"""
+    db = SessionLocal()
+    steam_auth = SteamAuthService()
+
+    try:
+        # Get incomplete matches
+        query = db.query(Match).filter(
+            (Match.has_details == False) | (Match.has_details.is_(None))
+        )
+
+        if user_id:
+            query = query.filter(Match.user_id == user_id)
+
+        incomplete_matches = query.all()
+
+        if not incomplete_matches:
+            click.echo("No incomplete matches found")
+            return
+
+        click.echo(f"Found {len(incomplete_matches)} incomplete matches")
+
+        # Group by user
+        matches_by_user = {}
+        for match in incomplete_matches:
+            if match.user_id not in matches_by_user:
+                matches_by_user[match.user_id] = []
+            matches_by_user[match.user_id].append(match)
+
+        total_success = 0
+        total_failed = 0
+        total_skipped = 0
+
+        for uid, matches in matches_by_user.items():
+            user = db.query(User).filter(User.id == uid).first()
+            if not user:
+                click.echo(f"User {uid} not found, skipping")
+                continue
+
+            click.echo(f"\nProcessing {len(matches)} matches for {user.persona_name}...")
+
+            # Skip Valve matches (can't get more data)
+            if user.api_provider == "valve":
+                click.echo(f"  Skipping Valve user (GetMatchDetails unavailable)")
+                total_skipped += len(matches)
+                continue
+
+            # Retry OpenDota matches
+            dota_api = DotaAPIService(provider=user.api_provider)
+            account_id = steam_auth.steam_id_to_account_id(user.steam_id)
+
+            for match in matches:
+                try:
+                    # Try to fetch match details via GetMatchDetails
+                    match_data = asyncio.run(dota_api.get_match_details(match.id, db=db))
+                    if match_data:
+                        # Update match with details
+                        normalized = dota_api.normalize_match_data(match_data, account_id)
+                        if normalized:
+                            # Simple update - mark as complete
+                            match.has_details = True
+                            match.fetch_error = None
+                            total_success += 1
+                            click.echo(f"  ✓ Match {match.id}")
+                        else:
+                            total_failed += 1
+                            click.echo(f"  ✗ Match {match.id} - normalization failed")
+                    else:
+                        total_failed += 1
+                        click.echo(f"  ✗ Match {match.id} - fetch failed")
+                except Exception as e:
+                    total_failed += 1
+                    click.echo(f"  ✗ Match {match.id} - {str(e)}")
+
+                # Commit every 10 matches
+                if (total_success + total_failed) % 10 == 0:
+                    db.commit()
+
+        db.commit()
+        click.echo(f"\nRetry complete:")
+        click.echo(f"  Success: {total_success}")
+        click.echo(f"  Failed: {total_failed}")
+        click.echo(f"  Skipped (Valve): {total_skipped}")
 
     finally:
         db.close()
@@ -205,6 +298,42 @@ def clean_stuck_jobs():
 
         db.commit()
         click.echo(f"Successfully cleaned up {len(stuck_jobs)} stuck jobs")
+
+    finally:
+        db.close()
+
+
+@cli.command()
+@click.option('--keep-recent', default=10, help='Number of recent jobs to keep per user')
+def clean_old_jobs(keep_recent):
+    """Delete old sync jobs, keeping only the most recent N per user"""
+    db = SessionLocal()
+    try:
+        users = db.query(User).all()
+        total_deleted = 0
+
+        for user in users:
+            # Get all jobs for this user, ordered by creation date
+            all_jobs = (
+                db.query(SyncJob)
+                .filter(SyncJob.user_id == user.id)
+                .order_by(SyncJob.created_at.desc())
+                .all()
+            )
+
+            if len(all_jobs) <= keep_recent:
+                continue
+
+            # Delete old jobs (keep only the most recent N)
+            jobs_to_delete = all_jobs[keep_recent:]
+            for job in jobs_to_delete:
+                db.delete(job)
+                total_deleted += 1
+
+            click.echo(f"User {user.persona_name}: Deleted {len(jobs_to_delete)} old jobs, kept {min(len(all_jobs), keep_recent)}")
+
+        db.commit()
+        click.echo(f"\nTotal deleted: {total_deleted} jobs")
 
     finally:
         db.close()

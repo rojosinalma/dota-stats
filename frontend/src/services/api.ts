@@ -50,8 +50,8 @@ export const statsAPI = {
 
 // Sync
 export const syncAPI = {
-  trigger: (jobType: string = 'incremental_sync') =>
-    api.post('/sync/trigger', { job_type: jobType }),
+  trigger: (jobType: string = 'sync_incremental', apiProvider: string = 'valve') =>
+    api.post('/sync/trigger', { job_type: jobType, api_provider: apiProvider }),
   cancel: (jobId: number) => api.post(`/sync/cancel/${jobId}`),
   getJobs: (limit?: number) => api.get('/sync/jobs', { params: { limit } }),
   getJob: (jobId: number) => api.get(`/sync/jobs/${jobId}`),
@@ -67,6 +67,13 @@ export const heroesAPI = {
 export const apiUsageAPI = {
   getSummary: () => api.get('/api-usage/summary'),
   getDaily: (days?: number) => api.get('/api-usage/daily', { params: { days } }),
+}
+
+// User
+export const userAPI = {
+  getMe: () => api.get('/user/me'),
+  updateAPIProvider: (apiProvider: string) =>
+    api.patch('/user/api-provider', { api_provider: apiProvider }),
 }
 
 export default api

@@ -27,11 +27,14 @@ class MatchPlayerResponse(BaseModel):
 class MatchResponse(BaseModel):
     id: int
     has_details: Optional[bool] = None
+    match_seq_num: Optional[int] = None
     start_time: Optional[datetime] = None
     duration: Optional[int] = None
     game_mode: Optional[int] = None
     lobby_type: Optional[int] = None
     radiant_win: Optional[bool] = None
+    radiant_team_id: Optional[int] = None
+    dire_team_id: Optional[int] = None
     hero_id: Optional[int] = None
     player_slot: Optional[int] = None
     radiant_team: Optional[bool] = None

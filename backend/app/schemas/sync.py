@@ -6,6 +6,7 @@ from ..models.sync_job import JobStatus, JobType
 
 class SyncJobCreate(BaseModel):
     job_type: JobType = JobType.SYNC_INCREMENTAL
+    api_provider: str = "valve"
 
 
 class SyncJobResponse(BaseModel):
@@ -13,6 +14,7 @@ class SyncJobResponse(BaseModel):
     user_id: int
     job_type: JobType
     status: JobStatus
+    api_provider: str
     total_matches: int
     processed_matches: int
     new_matches: int

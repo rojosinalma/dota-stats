@@ -1,14 +1,39 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { syncAPI, apiUsageAPI } from '../services/api'
+import { syncAPI, apiUsageAPI, userAPI } from '../services/api'
 import { formatDate, formatNumber } from '../utils/formatters'
 import './Settings.css'
 
 type SyncOption = 'sync_all' | 'sync_missing' | 'sync_incremental'
+type APIProvider = 'valve' | 'opendota'
 
 export default function Settings() {
   const queryClient = useQueryClient()
   const [syncOption, setSyncOption] = useState<SyncOption>('sync_incremental')
+  const [apiProvider, setApiProvider] = useState<APIProvider>('valve')
+
+  const { data: user, error: userError } = useQuery({
+    queryKey: ['user', 'me'],
+    queryFn: async () => {
+      const response = await userAPI.getMe()
+      return response.data
+    },
+    throwOnError: false,
+  })
+
+  // Initialize API provider from user preference
+  useEffect(() => {
+    if (user?.api_provider) {
+      setApiProvider(user.api_provider as APIProvider)
+    }
+  }, [user])
+
+  const updateAPIProvider = useMutation({
+    mutationFn: (apiProvider: string) => userAPI.updateAPIProvider(apiProvider),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['user'] })
+    },
+  })
 
   const { data: syncJobs, isLoading, error: syncJobsError } = useQuery({
     queryKey: ['sync', 'jobs'],
@@ -42,7 +67,7 @@ export default function Settings() {
   })
 
   const triggerSync = useMutation({
-    mutationFn: () => syncAPI.trigger(syncOption),
+    mutationFn: () => syncAPI.trigger(syncOption, apiProvider),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['sync'] })
     },
@@ -71,11 +96,8 @@ export default function Settings() {
 
   const getJobTypeName = (jobType: string) => {
     const names: Record<string, string> = {
-      full_sync: 'Sync All (Full)',
-      incremental_sync: 'Sync Incremental',
-      collect_match_ids: 'Collect Match IDs',
-      fetch_match_details: 'Fetch Match Details',
-      manual_sync: 'Manual Sync',
+      sync_all: 'Sync All',
+      sync_incremental: 'Sync Incremental',
     }
     return names[jobType] || jobType
   }
@@ -117,7 +139,7 @@ export default function Settings() {
         <p className="text-secondary">Manage your sync jobs and preferences</p>
       </div>
 
-      {(syncJobsError || syncStatusError || apiUsageError) && (
+      {(syncJobsError || syncStatusError || apiUsageError || userError) && (
         <div className="card" style={{ marginBottom: '1rem', borderColor: 'var(--danger)' }}>
           <h3 style={{ color: 'var(--danger)' }}>Error Loading Data</h3>
           {syncJobsError && (
@@ -128,6 +150,9 @@ export default function Settings() {
           )}
           {apiUsageError && (
             <p className="text-secondary">Failed to load API usage: {String(apiUsageError)}</p>
+          )}
+          {userError && (
+            <p className="text-secondary">Failed to load user settings: {String(userError)}</p>
           )}
         </div>
       )}
@@ -158,22 +183,6 @@ export default function Settings() {
           <label className="sync-option-card">
             <input
               type="radio"
-              value="sync_missing"
-              checked={syncOption === 'sync_missing'}
-              onChange={(e) => setSyncOption(e.target.value as SyncOption)}
-              disabled={syncStatus?.is_syncing}
-            />
-            <div className="option-content">
-              <div className="option-title">Sync Missing</div>
-              <div className="option-description">
-                Only fetch details for matches that don't have data yet
-              </div>
-            </div>
-          </label>
-
-          <label className="sync-option-card">
-            <input
-              type="radio"
               value="sync_incremental"
               checked={syncOption === 'sync_incremental'}
               onChange={(e) => setSyncOption(e.target.value as SyncOption)}
@@ -183,6 +192,45 @@ export default function Settings() {
               <div className="option-title">Sync Incremental</div>
               <div className="option-description">
                 Only sync new matches since your last stored match
+              </div>
+            </div>
+          </label>
+        </div>
+
+        <h3 style={{ marginTop: '2rem', marginBottom: '1rem' }}>API Provider</h3>
+        <p className="text-secondary" style={{ marginBottom: '1rem' }}>
+          Choose which API to use for this sync
+        </p>
+
+        <div className="sync-options">
+          <label className="sync-option-card">
+            <input
+              type="radio"
+              value="valve"
+              checked={apiProvider === 'valve'}
+              onChange={(e) => setApiProvider(e.target.value as APIProvider)}
+              disabled={syncStatus?.is_syncing}
+            />
+            <div className="option-content">
+              <div className="option-title">Valve API</div>
+              <div className="option-description">
+                Official Steam Web API - Free, reliable, slower rate limit (7s/request)
+              </div>
+            </div>
+          </label>
+
+          <label className="sync-option-card">
+            <input
+              type="radio"
+              value="opendota"
+              checked={apiProvider === 'opendota'}
+              onChange={(e) => setApiProvider(e.target.value as APIProvider)}
+              disabled={syncStatus?.is_syncing}
+            />
+            <div className="option-content">
+              <div className="option-title">OpenDota API</div>
+              <div className="option-description">
+                Community API - Faster rate limit (1s/request), free tier 2000 calls/day
               </div>
             </div>
           </label>
@@ -233,6 +281,7 @@ export default function Settings() {
               <thead>
                 <tr>
                   <th>Type</th>
+                  <th>API</th>
                   <th>Status</th>
                   <th>Progress</th>
                   <th>Started</th>
@@ -244,6 +293,7 @@ export default function Settings() {
                 {syncJobs?.map((job: any) => (
                   <tr key={job.id}>
                     <td>{getJobTypeName(job.job_type)}</td>
+                    <td className="text-secondary">{job.api_provider || 'valve'}</td>
                     <td>
                       <span className={`status-badge ${getStatusColor(job.status)}`}>
                         {job.status}
@@ -293,7 +343,7 @@ export default function Settings() {
                 ))}
                 {(!syncJobs || syncJobs.length === 0) && (
                   <tr>
-                    <td colSpan={6} className="text-center text-secondary">
+                    <td colSpan={7} className="text-center text-secondary">
                       No sync jobs found
                     </td>
                   </tr>
@@ -306,11 +356,11 @@ export default function Settings() {
 
       {apiUsage && (
         <div className="card">
-          <h2>API Usage & Cost Tracking</h2>
+          <h2>OpenDota API Usage & Cost Tracking</h2>
           <p className="text-secondary">
             {apiUsage.has_api_key
-              ? 'Using OpenDota API key - tracking costs'
-              : 'Using free tier - limited to 2000 calls/day'}
+              ? 'Using OpenDota API key - tracking costs for API key usage'
+              : 'OpenDota free tier - limited to 2000 calls/day (no API key detected)'}
           </p>
 
           <div className="usage-stats">

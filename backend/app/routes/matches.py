@@ -13,7 +13,7 @@ router = APIRouter(prefix="/matches", tags=["matches"])
 @router.get("", response_model=MatchListResponse)
 async def get_matches(
     page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=100),
+    page_size: int = Query(50, ge=1, le=10000),
     hero_id: Optional[int] = None,
     game_mode: Optional[int] = None,
     lobby_type: Optional[int] = Query(None, description="Filter by lobby type (0=Normal, 7=Ranked, etc)"),

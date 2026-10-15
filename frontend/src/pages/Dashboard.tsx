@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
-import { statsAPI } from '../services/api'
+import { Link } from 'react-router-dom'
+import { statsAPI, heroesAPI } from '../services/api'
 import { formatPercentage, formatNumber } from '../utils/formatters'
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
 import './Dashboard.css'
@@ -12,6 +13,20 @@ export default function Dashboard() {
       return response.data
     },
   })
+
+  const { data: heroes } = useQuery({
+    queryKey: ['heroes'],
+    queryFn: async () => {
+      const response = await heroesAPI.getHeroes()
+      return response.data
+    },
+  })
+
+  const getHeroName = (heroId: number | null | undefined) => {
+    if (!heroId || !heroes) return `Hero ${heroId || 'Unknown'}`
+    const hero = heroes.find((h: any) => h.id === heroId)
+    return hero ? hero.localized_name : `Hero ${heroId}`
+  }
 
   if (isLoading) {
     return (
@@ -80,6 +95,10 @@ export default function Dashboard() {
                   border: '1px solid #374151',
                   borderRadius: '0.5rem',
                 }}
+                formatter={(value: any, name: string) => {
+                  const numValue = typeof value === 'number' ? value : parseFloat(value)
+                  return [Math.ceil(numValue * 100) / 100, name]
+                }}
               />
               <Legend />
               <Line
@@ -104,9 +123,13 @@ export default function Dashboard() {
           <h2>Most Played Heroes</h2>
           <div className="hero-list">
             {dashboard?.hero_stats?.slice(0, 10).map((hero: any) => (
-              <div key={hero.hero_id} className="hero-item">
+              <Link
+                key={hero.hero_id}
+                to={`/heroes/${hero.hero_id}`}
+                className="hero-item hero-item-link"
+              >
                 <div className="hero-info">
-                  <div className="hero-name">Hero {hero.hero_id}</div>
+                  <div className="hero-name">{getHeroName(hero.hero_id)}</div>
                   <div className="hero-games">{hero.games_played} games</div>
                 </div>
                 <div className="hero-stats-row">
@@ -115,7 +138,7 @@ export default function Dashboard() {
                   </span>
                   <span>{hero.avg_kda.toFixed(2)} KDA</span>
                 </div>
-              </div>
+              </Link>
             ))}
           </div>
         </div>

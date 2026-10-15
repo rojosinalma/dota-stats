@@ -20,3 +20,25 @@
 .hero-not-played:hover {
   opacity: 0.7;
 }
+
+.sortable {
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.2s;
+}
+
+.sortable:hover {
+  color: var(--accent);
+}
+
+.hero-link {
+  color: var(--text-primary);
+  text-decoration: none;
+  font-weight: 600;
+  transition: color 0.2s;
+}
+
+.hero-link:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}

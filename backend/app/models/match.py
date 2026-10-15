@@ -17,11 +17,14 @@ class Match(Base):
     fetch_error = Column(String, nullable=True)
 
     # Match data (nullable to support stubs without details)
+    match_seq_num = Column(BigInteger, nullable=True, index=True)
     start_time = Column(DateTime(timezone=True), nullable=True, index=True)
     duration = Column(Integer, nullable=True)  # Duration in seconds
     game_mode = Column(Integer, nullable=True, index=True)
     lobby_type = Column(Integer, nullable=True, index=True)
     radiant_win = Column(Boolean, nullable=True)
+    radiant_team_id = Column(Integer, nullable=True)
+    dire_team_id = Column(Integer, nullable=True)
 
     # User-specific match data
     hero_id = Column(Integer, nullable=True, index=True)

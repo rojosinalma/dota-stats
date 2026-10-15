@@ -15,12 +15,7 @@ class JobStatus(str, enum.Enum):
 class JobType(str, enum.Enum):
     # User-facing sync options
     SYNC_ALL = "sync_all"
-    SYNC_MISSING = "sync_missing"
     SYNC_INCREMENTAL = "sync_incremental"
-
-    # Internal phase jobs (created automatically)
-    COLLECT_MATCH_IDS = "collect_match_ids"
-    FETCH_MATCH_DETAILS = "fetch_match_details"
 
 
 class SyncJob(Base):
@@ -30,6 +25,7 @@ class SyncJob(Base):
     user_id = Column(BigInteger, ForeignKey("users.id"), nullable=False, index=True)
     job_type = Column(SQLEnum(JobType), nullable=False)
     status = Column(SQLEnum(JobStatus), nullable=False, default=JobStatus.PENDING, index=True)
+    api_provider = Column(String, nullable=False, default="valve", server_default="valve")
 
     # Progress tracking
     total_matches = Column(Integer, default=0)

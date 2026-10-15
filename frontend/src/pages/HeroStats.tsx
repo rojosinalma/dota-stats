@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { statsAPI, heroesAPI } from '../services/api'
 import { formatPercentage } from '../utils/formatters'
 import './HeroStats.css'
@@ -30,7 +32,13 @@ interface HeroStat {
   total_tower_damage: number
 }
 
+type SortField = 'hero' | 'games' | 'winRate' | 'kda' | 'gpm' | 'heroDamage' | 'towerDamage'
+type SortDirection = 'asc' | 'desc'
+
 export default function HeroStats() {
+  const [sortField, setSortField] = useState<SortField>('games')
+  const [sortDirection, setSortDirection] = useState<SortDirection>('desc')
+
   const { data: allHeroes, isLoading: isLoadingHeroes } = useQuery({
     queryKey: ['heroes'],
     queryFn: async () => {
@@ -66,17 +74,53 @@ export default function HeroStats() {
     }
   }) || []
 
-  // Sort by games played (descending), then alphabetically
-  heroesWithStats.sort((a, b) => {
-    const gamesA = a.stats?.games_played || 0
-    const gamesB = b.stats?.games_played || 0
-    if (gamesB !== gamesA) {
-      return gamesB - gamesA
+  // Handle sort
+  const handleSort = (field: SortField) => {
+    if (sortField === field) {
+      setSortDirection(sortDirection === 'asc' ? 'desc' : 'asc')
+    } else {
+      setSortField(field)
+      setSortDirection('desc')
     }
-    return a.hero.localized_name.localeCompare(b.hero.localized_name)
+  }
+
+  // Sort heroes
+  const sortedHeroes = [...heroesWithStats].sort((a, b) => {
+    let compareValue = 0
+
+    switch (sortField) {
+      case 'hero':
+        compareValue = a.hero.localized_name.localeCompare(b.hero.localized_name)
+        break
+      case 'games':
+        compareValue = (a.stats?.games_played || 0) - (b.stats?.games_played || 0)
+        break
+      case 'winRate':
+        compareValue = (a.stats?.win_rate || 0) - (b.stats?.win_rate || 0)
+        break
+      case 'kda':
+        compareValue = (a.stats?.avg_kda || 0) - (b.stats?.avg_kda || 0)
+        break
+      case 'gpm':
+        compareValue = (a.stats?.avg_gpm || 0) - (b.stats?.avg_gpm || 0)
+        break
+      case 'heroDamage':
+        compareValue = (a.stats?.total_hero_damage || 0) - (b.stats?.total_hero_damage || 0)
+        break
+      case 'towerDamage':
+        compareValue = (a.stats?.total_tower_damage || 0) - (b.stats?.total_tower_damage || 0)
+        break
+    }
+
+    return sortDirection === 'asc' ? compareValue : -compareValue
   })
 
   const heroesPlayed = heroesWithStats.filter((h) => h.stats).length
+
+  const getSortIcon = (field: SortField) => {
+    if (sortField !== field) return ' ↕'
+    return sortDirection === 'asc' ? ' ↑' : ' ↓'
+  }
 
   return (
     <div className="hero-stats-page">
@@ -93,21 +137,43 @@ export default function HeroStats() {
         <table>
           <thead>
             <tr>
-              <th>Hero</th>
-              <th>Games</th>
-              <th>Win Rate</th>
+              <th onClick={() => handleSort('hero')} className="sortable">
+                Hero{getSortIcon('hero')}
+              </th>
+              <th onClick={() => handleSort('games')} className="sortable">
+                Games{getSortIcon('games')}
+              </th>
+              <th onClick={() => handleSort('winRate')} className="sortable">
+                Win Rate{getSortIcon('winRate')}
+              </th>
               <th>W-L</th>
-              <th>Avg KDA</th>
+              <th onClick={() => handleSort('kda')} className="sortable">
+                Avg KDA{getSortIcon('kda')}
+              </th>
               <th>K / D / A</th>
-              <th>GPM / XPM</th>
-              <th>Hero Damage</th>
-              <th>Tower Damage</th>
+              <th onClick={() => handleSort('gpm')} className="sortable">
+                GPM / XPM{getSortIcon('gpm')}
+              </th>
+              <th onClick={() => handleSort('heroDamage')} className="sortable">
+                Hero Damage{getSortIcon('heroDamage')}
+              </th>
+              <th onClick={() => handleSort('towerDamage')} className="sortable">
+                Tower Damage{getSortIcon('towerDamage')}
+              </th>
             </tr>
           </thead>
           <tbody>
-            {heroesWithStats.map(({ hero, stats }) => (
+            {sortedHeroes.map(({ hero, stats }) => (
               <tr key={hero.id} className={!stats ? 'hero-not-played' : ''}>
-                <td className="hero-name-cell">{hero.localized_name}</td>
+                <td className="hero-name-cell">
+                  {stats ? (
+                    <Link to={`/heroes/${hero.id}`} className="hero-link">
+                      {hero.localized_name}
+                    </Link>
+                  ) : (
+                    hero.localized_name
+                  )}
+                </td>
                 <td>{stats?.games_played || 0}</td>
                 <td>
                   {stats ? (

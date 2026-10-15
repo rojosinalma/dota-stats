@@ -8,7 +8,7 @@ from ..database import SessionLocal
 from ..models import User, SyncJob
 from ..models.sync_job import JobStatus
 from ..services import DotaAPIService, SteamAuthService
-from .sync_helpers import collect_match_ids_phase
+from .sync_helpers import sync_matches as sync_matches_helper
 from celery import Task
 
 logger = logging.getLogger(__name__)
@@ -31,19 +31,21 @@ class DatabaseTask(Task):
 
 
 @celery_app.task(base=DatabaseTask, bind=True)
-def collect_match_ids(self, user_id: int, job_id: int, full_sync: bool = False):
+def sync_matches(self, user_id: int, job_id: int, full_sync: bool = False):
     """
-    Phase 1: Collect match IDs only (fast, reliable)
+    Single-phase sync: Fetch match history and save complete matches.
+
+    For Valve: Uses GetMatchHistory data only (no GetMatchDetails call)
+    For OpenDota: Calls GetMatchDetails for each match immediately
 
     Args:
         user_id: User ID
         job_id: SyncJob ID
-        full_sync: If True, collect all historical matches. If False, only new matches.
+        full_sync: If True, sync all historical matches. If False, only new matches.
     """
-    logger.info(f"Starting collect_match_ids task for user_id={user_id}, job_id={job_id}, full_sync={full_sync}")
+    logger.info(f"Starting sync task for user_id={user_id}, job_id={job_id}, full_sync={full_sync}")
 
     db: Session = self.db
-    dota_api = DotaAPIService()
     steam_auth = SteamAuthService()
 
     # Get sync job
@@ -66,18 +68,22 @@ def collect_match_ids(self, user_id: int, job_id: int, full_sync: bool = False):
             logger.error(f"User {user_id} not found")
             raise Exception("User not found")
 
+        # Initialize API service with sync job's API provider
+        dota_api = DotaAPIService(provider=sync_job.api_provider)
+        logger.info(f"Using {sync_job.api_provider} API for user {user_id}, job {job_id}")
+
         account_id = steam_auth.steam_id_to_account_id(user.steam_id)
         logger.debug(f"Steam ID {user.steam_id} converted to account_id {account_id}")
 
-        # Collect match IDs
-        result = asyncio.run(collect_match_ids_phase(db, user, account_id, sync_job, dota_api, full_sync))
+        # Sync matches (single-phase)
+        result = asyncio.run(sync_matches_helper(db, user, account_id, sync_job, dota_api, full_sync))
 
         # Update job status
         sync_job.status = JobStatus.COMPLETED
         sync_job.completed_at = datetime.utcnow()
         db.commit()
 
-        logger.info(f"Job {job_id} completed successfully. Collected {result.get('match_ids_collected', 0)} match IDs")
+        logger.info(f"Job {job_id} completed successfully. Synced {result.get('matches_synced', 0)} matches ({result.get('matches_failed', 0)} failed)")
         return result
 
     except Exception as e:

@@ -7,11 +7,12 @@ from .opendota_api import OpenDotaAPI
 class DotaAPIService:
     """
     Factory/Router service that delegates API calls to the appropriate provider
-    based on settings configuration.
+    based on user preference or settings configuration.
     """
 
-    def __init__(self):
-        self.provider = settings.API_PROVIDER
+    def __init__(self, provider: Optional[str] = None):
+        # Use provided provider or fall back to settings
+        self.provider = provider or settings.API_PROVIDER
 
         # Initialize the appropriate API implementation
         if self.provider == "valve":

@@ -10,7 +10,178 @@ from ..services.exceptions import APIException
 logger = logging.getLogger(__name__)
 
 
-async def collect_match_ids_phase(
+async def save_complete_match(
+    db: Session,
+    user_id: int,
+    account_id: int,
+    match_summary: Dict,
+    dota_api: DotaAPIService
+) -> Optional[Match]:
+    """
+    Save a complete match from GetMatchHistory data (Valve) or GetMatchDetails (OpenDota).
+
+    For Valve: Uses only GetMatchHistory data (no additional API call)
+    For OpenDota: Calls GetMatchDetails to get full data
+
+    Args:
+        db: Database session
+        user_id: User ID who played the match
+        account_id: Steam account ID of the user
+        match_summary: Match data from GetMatchHistory
+        dota_api: API service
+
+    Returns:
+        Match object if successful, None if failed
+    """
+    match_id = match_summary.get("match_id")
+
+    # Check if match already exists
+    existing = db.query(Match).filter(Match.id == match_id).first()
+    if existing and existing.has_details:
+        logger.debug(f"Match {match_id} already exists with details, skipping")
+        return existing
+
+    try:
+        # For OpenDota, fetch full details via GetMatchDetails
+        if dota_api.provider == "opendota":
+            logger.debug(f"Fetching match details for OpenDota match {match_id}")
+            try:
+                match_data = await dota_api.get_match_details(match_id, db=db)
+                if not match_data:
+                    logger.error(f"Failed to fetch OpenDota match details for {match_id}")
+                    return None
+            except Exception as e:
+                logger.error(f"Error fetching OpenDota match {match_id}: {e}")
+                return None
+
+            # Normalize OpenDota data
+            normalized = dota_api.normalize_match_data(match_data, account_id)
+        else:
+            # For Valve, use GetMatchHistory data directly
+            logger.debug(f"Using GetMatchHistory data for Valve match {match_id}")
+            normalized = dota_api.normalize_match_data(match_summary, account_id)
+
+        if not normalized:
+            logger.error(f"Failed to normalize match data for {match_id}")
+            return None
+
+        player_data = normalized["player_data"]
+
+        # Create or update match with full details
+        if existing:
+            match = existing
+        else:
+            match = Match(id=match_id, user_id=user_id)
+            db.add(match)
+
+        # Set all match fields
+        match.match_seq_num = match_summary.get("match_seq_num")
+        match.start_time = normalized["start_time"]
+        match.duration = normalized.get("duration")
+        match.game_mode = normalized.get("game_mode")
+        match.lobby_type = normalized.get("lobby_type")
+        match.radiant_win = normalized.get("radiant_win")
+        match.radiant_team_id = match_summary.get("radiant_team_id")
+        match.dire_team_id = match_summary.get("dire_team_id")
+
+        # Set player-specific data
+        match.hero_id = player_data.get("hero_id")
+        match.player_slot = player_data.get("player_slot", 0)
+        match.radiant_team = (player_data.get("player_slot", 0) < 128)
+        match.kills = player_data.get("kills", 0)
+        match.deaths = player_data.get("deaths", 0)
+        match.assists = player_data.get("assists", 0)
+        match.last_hits = player_data.get("last_hits")
+        match.denies = player_data.get("denies")
+        match.gold_per_min = player_data.get("gold_per_min")
+        match.xp_per_min = player_data.get("xp_per_min")
+        match.hero_damage = player_data.get("hero_damage")
+        match.tower_damage = player_data.get("tower_damage")
+        match.hero_healing = player_data.get("hero_healing")
+        match.level = player_data.get("level")
+        match.item_0 = player_data.get("item_0")
+        match.item_1 = player_data.get("item_1")
+        match.item_2 = player_data.get("item_2")
+        match.item_3 = player_data.get("item_3")
+        match.item_4 = player_data.get("item_4")
+        match.item_5 = player_data.get("item_5")
+        match.backpack_0 = player_data.get("backpack_0")
+        match.backpack_1 = player_data.get("backpack_1")
+        match.backpack_2 = player_data.get("backpack_2")
+        match.item_neutral = player_data.get("item_neutral")
+        match.ability_upgrades = player_data.get("ability_upgrades")
+        match.net_worth = player_data.get("net_worth")
+        match.rank_tier = player_data.get("rank_tier")
+        match.raw_data = normalized.get("raw_data")
+        match.has_details = True
+        match.fetch_error = None
+        match.retry_count = 0
+
+        db.flush()
+
+        # Delete existing MatchPlayer records if updating
+        if existing:
+            db.query(MatchPlayer).filter(MatchPlayer.match_id == match.id).delete()
+
+        # Save all players in match
+        for player in normalized.get("all_players", []):
+            match_player = MatchPlayer(
+                match_id=match.id,
+                account_id=player.get("account_id"),
+                player_slot=player.get("player_slot", 0),
+                hero_id=player.get("hero_id"),
+                kills=player.get("kills"),
+                deaths=player.get("deaths"),
+                assists=player.get("assists"),
+                gold_per_min=player.get("gold_per_min"),
+                xp_per_min=player.get("xp_per_min"),
+                hero_damage=player.get("hero_damage"),
+                tower_damage=player.get("tower_damage"),
+                hero_healing=player.get("hero_healing"),
+                last_hits=player.get("last_hits"),
+                denies=player.get("denies"),
+                level=player.get("level"),
+                net_worth=player.get("net_worth"),
+                item_0=player.get("item_0"),
+                item_1=player.get("item_1"),
+                item_2=player.get("item_2"),
+                item_3=player.get("item_3"),
+                item_4=player.get("item_4"),
+                item_5=player.get("item_5"),
+            )
+            db.add(match_player)
+
+            # Update players encountered (teammates only)
+            player_account_id = player.get("account_id")
+            if player_account_id and player_account_id != account_id:
+                player_slot = player.get("player_slot", 0)
+                user_slot = player_data.get("player_slot", 0)
+                same_team = (player_slot < 128) == (user_slot < 128)
+
+                if same_team:
+                    update_player_encountered(
+                        db, user_id, player_account_id,
+                        match.radiant_team == match.radiant_win,
+                        normalized["start_time"]
+                    )
+
+        db.flush()
+        logger.info(f"Successfully saved complete match {match_id} for user {user_id}")
+        return match
+
+    except Exception as e:
+        logger.error(f"Error saving complete match {match_id}: {e}", exc_info=True)
+        # Mark as failed if exists
+        if existing:
+            existing.has_details = False
+            existing.retry_count += 1
+            existing.fetch_error = str(e)
+            existing.last_fetch_attempt = datetime.utcnow()
+            db.flush()
+        return None
+
+
+async def sync_matches(
     db: Session,
     user: User,
     account_id: int,
@@ -19,20 +190,23 @@ async def collect_match_ids_phase(
     full_sync: bool
 ) -> Dict:
     """
-    Phase 1: Collect match IDs only
+    Single-phase sync: Fetch match history and save complete matches.
+
+    For Valve: Uses GetMatchHistory data only (no GetMatchDetails call)
+    For OpenDota: Calls GetMatchDetails for each match immediately
 
     Args:
         full_sync: If True, collect all historical matches. If False, only new matches.
     """
-    match_ids_collected = 0
+    matches_synced = 0
+    matches_failed = 0
 
     if full_sync:
         # Full sync: collect all historical matches
-        logger.info(f"Full sync: Collecting all match IDs for user {user.id}")
+        logger.info(f"Full sync: Syncing all matches for user {user.id}")
 
         # Determine pagination method based on API provider
-        from ..config import settings
-        is_opendota = settings.API_PROVIDER == "opendota"
+        is_opendota = dota_api.provider == "opendota"
 
         if is_opendota:
             # OpenDota uses offset-based pagination
@@ -50,18 +224,21 @@ async def collect_match_ids_phase(
                     break
 
                 for match_summary in matches:
-                    match_id = match_summary.get("match_id")
-
-                    # Save stub (or get existing)
-                    save_match_stub(db, user.id, match_id)
-                    match_ids_collected += 1
+                    # Save complete match (calls GetMatchDetails for OpenDota)
+                    result = await save_complete_match(db, user.id, account_id, match_summary, dota_api)
+                    if result:
+                        matches_synced += 1
+                    else:
+                        matches_failed += 1
 
                 # Update progress after each batch
                 offset += len(matches)
-                sync_job.total_matches = match_ids_collected
+                sync_job.total_matches = matches_synced + matches_failed
+                sync_job.processed_matches = matches_synced + matches_failed
+                sync_job.new_matches = matches_synced
                 db.commit()
 
-                logger.info(f"Collected {match_ids_collected} match IDs so far (offset: {offset})")
+                logger.info(f"Synced {matches_synced} matches so far (offset: {offset}, {matches_failed} failed)")
 
                 if len(matches) < 100:
                     break
@@ -84,21 +261,26 @@ async def collect_match_ids_phase(
                     match_id = match_summary.get("match_id")
                     start_at_match_id = match_id  # For pagination
 
-                    # Save stub (or get existing)
-                    save_match_stub(db, user.id, match_id)
-                    match_ids_collected += 1
+                    # Save complete match (uses GetMatchHistory data for Valve)
+                    result = await save_complete_match(db, user.id, account_id, match_summary, dota_api)
+                    if result:
+                        matches_synced += 1
+                    else:
+                        matches_failed += 1
 
                 # Update progress after each batch
-                sync_job.total_matches = match_ids_collected
+                sync_job.total_matches = matches_synced + matches_failed
+                sync_job.processed_matches = matches_synced + matches_failed
+                sync_job.new_matches = matches_synced
                 db.commit()
 
-                logger.info(f"Collected {match_ids_collected} match IDs so far")
+                logger.info(f"Synced {matches_synced} matches so far ({matches_failed} failed)")
 
                 if len(matches) < 100:
                     break
     else:
         # Incremental sync: collect only new matches
-        logger.info(f"Incremental sync: Collecting new match IDs for user {user.id}")
+        logger.info(f"Incremental sync: Syncing new matches for user {user.id}")
 
         # Get most recent match with details
         latest_match = (
@@ -127,18 +309,24 @@ async def collect_match_ids_phase(
             if latest_match_id and match_id <= latest_match_id:
                 break
 
-            # Save stub (or get existing)
-            save_match_stub(db, user.id, match_id)
-            match_ids_collected += 1
+            # Save complete match
+            result = await save_complete_match(db, user.id, account_id, match_summary, dota_api)
+            if result:
+                matches_synced += 1
+            else:
+                matches_failed += 1
 
         # Update progress
-        sync_job.total_matches = match_ids_collected
+        sync_job.total_matches = matches_synced + matches_failed
+        sync_job.processed_matches = matches_synced + matches_failed
+        sync_job.new_matches = matches_synced
         db.commit()
 
-    logger.info(f"Phase 1 complete: Collected {match_ids_collected} match IDs")
+    logger.info(f"Sync complete: {matches_synced} successful, {matches_failed} failed")
 
     return {
-        "match_ids_collected": match_ids_collected
+        "matches_synced": matches_synced,
+        "matches_failed": matches_failed
     }
 
 
@@ -221,32 +409,57 @@ async def fetch_match_details_phase(
     }
 
 
-def save_match_stub(db: Session, user_id: int, match_id: int) -> Match:
+def save_match_stub(db: Session, user_id: int, account_id: int, match_summary: Dict) -> Match:
     """
-    Create a match stub with just the ID.
+    Create a match stub with GetMatchHistory data.
     Returns existing match if already present.
 
     Args:
         db: Database session
         user_id: User ID who played the match
-        match_id: Match ID from API
+        account_id: Steam account ID of the user
+        match_summary: Match data from GetMatchHistory API
 
     Returns:
         Match object (either existing or newly created stub)
     """
+    match_id = match_summary.get("match_id")
     existing = db.query(Match).filter(Match.id == match_id).first()
     if existing:
         return existing
 
+    # Find player data from players array
+    players = match_summary.get("players", [])
+    player_data = None
+    for player in players:
+        if player.get("account_id") == account_id:
+            player_data = player
+            break
+
+    # Extract all GetMatchHistory fields
     stub = Match(
         id=match_id,
         user_id=user_id,
-        has_details=None  # NULL indicates stub without details
+        has_details=None,  # NULL indicates stub without full details
+        # GetMatchHistory fields
+        match_seq_num=match_summary.get("match_seq_num"),
+        start_time=datetime.utcfromtimestamp(match_summary["start_time"]) if match_summary.get("start_time") else None,
+        lobby_type=match_summary.get("lobby_type"),
+        radiant_team_id=match_summary.get("radiant_team_id"),
+        dire_team_id=match_summary.get("dire_team_id"),
     )
+
+    # Extract player-specific data if found
+    if player_data:
+        player_slot = player_data.get("player_slot", 0)
+        stub.hero_id = player_data.get("hero_id")
+        stub.player_slot = player_slot
+        stub.radiant_team = player_slot < 128
+
     db.add(stub)
     db.flush()  # Don't commit yet, caller will batch commit
 
-    logger.debug(f"Created match stub for match_id={match_id}")
+    logger.debug(f"Created match stub for match_id={match_id} with GetMatchHistory data")
     return stub
 
 
@@ -306,12 +519,13 @@ def update_match_with_details(
 
         player_data = normalized["player_data"]
 
-        # Update match with details
+        # Update match with details (preserve GetMatchHistory fields if they exist)
         match.start_time = normalized["start_time"]
         match.duration = normalized["duration"]
         match.game_mode = normalized["game_mode"]
         match.lobby_type = normalized["lobby_type"]
         match.radiant_win = normalized["radiant_win"]
+        # Note: match_seq_num, radiant_team_id, dire_team_id are already set from GetMatchHistory
         match.hero_id = player_data.get("hero_id")
         match.player_slot = player_data.get("player_slot", 0)
         match.radiant_team = (player_data.get("player_slot", 0) < 128)
